@@ -170,9 +170,13 @@ const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
-    await mongoose.connect(process.env.MONGO_URI || "mongodb://localhost:27017/blogDB");
+    if (!process.env.MONGO_URI) {
+      throw new Error("MONGO_URI is missing");
+    }
 
-    console.log("MongoDB Connected Successfully");
+    await mongoose.connect(process.env.MONGO_URI);
+
+    console.log("MongoDB Atlas Connected Successfully");
 
     app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);

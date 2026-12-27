@@ -1,75 +1,126 @@
-// server.js
 
-const express = require('express');
-const bodyParser = require('body-parser');
-const mongoose = require('mongoose');
-const cors = require("cors")
+const express = require("express");
+const mongoose = require("mongoose");
+const cors = require("cors");
+
+const { initializeApp, cert, getApps } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 
 const app = express();
-app.use(cors())
 
-// Middleware
-app.use(bodyParser.json());
+app.use(cors({
+  origin: process.env.CLIENT_URL
+    ? process.env.CLIENT_URL.split(",").map(url => url.trim())
+    : ["http://localhost:3000"],
+}));
 
-// MongoDB Connection
-mongoose.connect('mongodb://localhost:27017/blogDB').then(()=>{
-    console.log("Connection Successfull")
-})
+app.use(express.json());
 
+// Firebase Admin Setup
+let serviceAccount;
 
-// Define Schema
+if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+  serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+} else {
+  serviceAccount = require("./serviceAccountKey.json");
+}
+
+if (!getApps().length) {
+  initializeApp({
+    credential: cert(serviceAccount),
+  });
+}
+
+// Admin Authentication
+const verifyAdmin = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        message: "Authentication required",
+      });
+    }
+
+    const token = authHeader.split(" ")[1];
+    const decodedToken = await getAuth().verifyIdToken(token);
+
+    if (
+      decodedToken.email?.toLowerCase() !==
+      "gkarthika117@gmail.com"
+    ) {
+      return res.status(403).json({
+        message: "Admin access denied",
+      });
+    }
+
+    next();
+  } catch (error) {
+    console.error("Authentication error:", error.message);
+
+    return res.status(401).json({
+      message: "Invalid authentication token",
+    });
+  }
+};
+
+// MongoDB Schema
 const blogSchema = new mongoose.Schema({
   newTitle: String,
   newContent: String,
-  date:String,
-  likes:Number
+  date: String,
+  likes: {
+    type: Number,
+    default: 0,
+  },
 });
 
-const Blog = mongoose.model('Blog', blogSchema);
+const Blog = mongoose.model("Blog", blogSchema);
 
-// Routes
-app.get('/api/blogs', async (req, res) => {
+// Health Check
+app.get("/", (req, res) => {
+  res.send("Blog Portfolio Backend is running!");
+});
+
+// Get Blogs - Public
+app.get("/api/blogs", async (req, res) => {
   try {
     const blogs = await Blog.find({});
-    console.log(blogs)
-    res.send(blogs)
+    res.json(blogs);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
 });
 
-
-app.patch('/api/blogs/like/:id', async (req, res) => {
-    try {
-      const blog = await Blog.findById(req.params.id);
-      if (!blog) {
-        return res.status(404).json({ message: 'Blog not found' });
-      }
-  
-      // Increment the likes of the blog post
-      const updatedBlog = await Blog.findByIdAndUpdate(
-        req.params.id,
-        { $inc: { likes: 1 } },
-        { new: true } // This option returns the modified document rather than the original
-      );
-  
-      res.json(updatedBlog);
-    } catch (err) {
-      res.status(500).json({ message: err.message });
-    }
-  });
-
-
-app.post('/api/blogs', async (req, res) => {
-
-  const blog = new Blog({
-    newTitle: req.body.newTitle,
-    newContent: req.body.newContent,
-    date:req.body.date,
-    likes:req.body.likes
-  });
-
+// Like Blog - Public
+app.patch("/api/blogs/like/:id", async (req, res) => {
   try {
+    const updatedBlog = await Blog.findByIdAndUpdate(
+      req.params.id,
+      { $inc: { likes: 1 } },
+      { new: true }
+    );
+
+    if (!updatedBlog) {
+      return res.status(404).json({ message: "Blog not found" });
+    }
+
+    res.json(updatedBlog);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Create Blog - Admin
+app.post("/api/blogs", verifyAdmin, async (req, res) => {
+  try {
+    const blog = new Blog({
+      newTitle: req.body.newTitle,
+      newContent: req.body.newContent,
+      date: req.body.date,
+      likes: req.body.likes ?? 0,
+    });
+
     const newBlog = await blog.save();
     res.status(201).json(newBlog);
   } catch (err) {
@@ -77,5 +128,59 @@ app.post('/api/blogs', async (req, res) => {
   }
 });
 
-// Start server
-app.listen(5000, () => console.log('Server running on port 5000'));
+// Update Blog - Admin
+app.put("/api/blogs/:id", verifyAdmin, async (req, res) => {
+  try {
+    const updatedBlog = await Blog.findByIdAndUpdate(
+      req.params.id,
+      {
+        newTitle: req.body.newTitle,
+        newContent: req.body.newContent,
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (!updatedBlog) {
+      return res.status(404).json({ message: "Blog not found" });
+    }
+
+    res.json(updatedBlog);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Delete Blog - Admin
+app.delete("/api/blogs/:id", verifyAdmin, async (req, res) => {
+  try {
+    const deletedBlog = await Blog.findByIdAndDelete(req.params.id);
+
+    if (!deletedBlog) {
+      return res.status(404).json({ message: "Blog not found" });
+    }
+
+    res.json({ message: "Blog deleted successfully" });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Start Server
+const PORT = process.env.PORT || 5000;
+
+async function startServer() {
+  try {
+    await mongoose.connect(process.env.MONGO_URI || "mongodb://localhost:27017/blogDB");
+
+    console.log("MongoDB Connected Successfully");
+
+    app.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`);
+    });
+  } catch (error) {
+    console.error("Server startup failed:", error.message);
+    process.exit(1);
+  }
+}
+
+startServer();
